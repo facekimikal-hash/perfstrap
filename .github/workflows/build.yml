@@ -1,8 +1,13 @@
-name: Build APK
+name: Compilar APK
+
 on:
-  workflow_dispatch:
   push:
-    branches: [main, master]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -11,191 +16,235 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
-      - name: Crear proyecto
+
+      - name: Crear el proyecto Android
         run: |
-          mkdir -p app/src/main/java/com/example/perfstrap
-          cat > settings.gradle.kts <<'EOF_FILE'
-          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
-          rootProject.name = "PerfStrap"
+          mkdir -p app/src/main/java/com/filtro/llamadas
+
+          cat > settings.gradle.kts << 'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "FiltroLlamadas"
           include(":app")
-          EOF_FILE
-          cat > build.gradle.kts <<'EOF_FILE'
+          EOF
+
+          cat > build.gradle.kts << 'EOF'
           plugins {
               id("com.android.application") version "8.5.2" apply false
               id("org.jetbrains.kotlin.android") version "1.9.24" apply false
           }
-          EOF_FILE
-          cat > app/build.gradle.kts <<'EOF_FILE'
+          EOF
+
+          cat > gradle.properties << 'EOF'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=false
+          EOF
+
+          cat > app/build.gradle.kts << 'EOF'
           plugins {
               id("com.android.application")
               id("org.jetbrains.kotlin.android")
           }
+
           android {
-              namespace = "com.example.perfstrap"
+              namespace = "com.filtro.llamadas"
               compileSdk = 34
+
               defaultConfig {
-                  applicationId = "com.example.perfstrap"
-                  minSdk = 24
-                  targetSdk = 29 // 29 permite escribir en Android/data con el permiso clásico
+                  applicationId = "com.filtro.llamadas"
+                  minSdk = 29
+                  targetSdk = 34
                   versionCode = 1
                   versionName = "1.0"
               }
-              buildTypes { release { isMinifyEnabled = false } }
-              compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
-              kotlinOptions { jvmTarget = "17" }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
           }
-          EOF_FILE
-          cat > app/src/main/AndroidManifest.xml <<'EOF_FILE'
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml << 'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
-              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
-              <queries>
-                  <package android:name="com.roblox.client" />
-                  <package android:name="com.roblox.client.vnggames" />
-              </queries>
               <application
-                  android:label="PerfStrap"
-                  android:requestLegacyExternalStorage="true"
-                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
-                  <activity android:name=".MainActivity" android:exported="true">
+                  android:label="Filtro de llamadas"
+                  android:theme="@android:style/Theme.Material.Light.DarkActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
                   </activity>
+
+                  <service
+                      android:name=".Screener"
+                      android:exported="true"
+                      android:permission="android.permission.BIND_SCREENING_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.telecom.CallScreeningService" />
+                      </intent-filter>
+                  </service>
               </application>
           </manifest>
-          EOF_FILE
-          cat > app/src/main/java/com/example/perfstrap/Presets.kt <<'EOF_FILE'
-          package com.example.perfstrap
+          EOF
 
-          data class Preset(val name: String, val desc: String, val flags: Map<String, Any>)
+          cat > app/src/main/java/com/filtro/llamadas/Screener.kt << 'EOF'
+          package com.filtro.llamadas
 
-          /** Roblox solo acepta FFlags de una lista permitida: si alguna no tiene efecto, simplemente se ignora. */
-          object Presets {
-              val all = listOf(
-                  Preset(
-                      "FPS máximos", "Sin sombras, texturas mínimas, iluminación Voxel y 120 FPS.",
-                      mapOf(
-                          "DFIntTaskSchedulerTargetFps" to 120,
-                          "FIntRenderShadowIntensity" to 0,
-                          "DFFlagTextureQualityOverrideEnabled" to true,
-                          "DFIntTextureQualityOverride" to 0,
-                          "DFFlagDebugRenderForceTechnologyVoxel" to true,
-                          "FFlagDisablePostFx" to true
-                      )
-                  ),
-                  Preset(
-                      "Equilibrado", "Sin sombras y texturas medias; mantiene la iluminación del juego.",
-                      mapOf(
-                          "DFIntTaskSchedulerTargetFps" to 90,
-                          "FIntRenderShadowIntensity" to 0,
-                          "DFFlagTextureQualityOverrideEnabled" to true,
-                          "DFIntTextureQualityOverride" to 1
-                      )
-                  ),
-                  Preset(
-                      "Solo FPS 120", "Solo quita el límite de FPS; no toca gráficos.",
-                      mapOf("DFIntTaskSchedulerTargetFps" to 120)
-                  )
-              )
+          import android.telecom.Call
+          import android.telecom.CallScreeningService
+
+          class Screener : CallScreeningService() {
+
+              override fun onScreenCall(details: Call.Details) {
+                  if (details.callDirection != Call.Details.DIRECTION_INCOMING) {
+                      respondToCall(details, CallResponse.Builder().build())
+                      return
+                  }
+
+                  val prefs = getSharedPreferences("p", MODE_PRIVATE)
+                  val allowed = (prefs.getString("allowed", "653,686") ?: "653,686")
+                      .split(",")
+                      .map { it.filter { c -> c.isDigit() } }
+                      .filter { it.isNotEmpty() }
+
+                  val raw = details.handle?.schemeSpecificPart ?: ""
+                  var digits = raw.filter { it.isDigit() }
+
+                  // Quita +52 y el "1" antiguo de celulares
+                  if (digits.startsWith("52") && digits.length >= 12) {
+                      digits = digits.substring(2)
+                  }
+                  if (digits.startsWith("1") && digits.length == 11) {
+                      digits = digits.substring(1)
+                  }
+
+                  val pasa = digits.isNotEmpty() && allowed.any { digits.startsWith(it) }
+
+                  val response = if (pasa) {
+                      CallResponse.Builder().build()
+                  } else {
+                      CallResponse.Builder()
+                          .setDisallowCall(true)
+                          .setRejectCall(true)
+                          .setSkipNotification(true)
+                          .build()
+                  }
+                  respondToCall(details, response)
+              }
           }
-          EOF_FILE
-          cat > app/src/main/java/com/example/perfstrap/MainActivity.kt <<'EOF_FILE'
-          package com.example.perfstrap
+          EOF
 
-          import android.Manifest
+          cat > app/src/main/java/com/filtro/llamadas/MainActivity.kt << 'EOF'
+          package com.filtro.llamadas
+
           import android.app.Activity
-          import android.content.pm.PackageManager
-          import android.graphics.Typeface
-          import android.os.Build
+          import android.app.role.RoleManager
           import android.os.Bundle
-          import android.os.Environment
-          import android.view.Gravity
-          import android.widget.*
-          import org.json.JSONObject
-          import java.io.File
+          import android.text.InputType
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.widget.Toast
 
           class MainActivity : Activity() {
 
-              private val packages = listOf("com.roblox.client", "com.roblox.client.vnggames")
               private lateinit var status: TextView
-
-              // Ruta de ClientAppSettings.json: verifícala en tu dispositivo si no tiene efecto.
-              private fun settingsFile(pkg: String) = File(
-                  Environment.getExternalStorageDirectory(),
-                  "Android/data/$pkg/files/ClientSettings/ClientAppSettings.json"
-              )
-
-              private fun installedPkg() = packages.firstOrNull {
-                  try { packageManager.getPackageInfo(it, 0); true } catch (e: PackageManager.NameNotFoundException) { false }
-              }
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-                  if (Build.VERSION.SDK_INT >= 23 &&
-                      checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED)
-                      requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 1)
-
+                  val prefs = getSharedPreferences("p", MODE_PRIVATE)
                   val pad = (16 * resources.displayMetrics.density).toInt()
-                  val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad * 2, pad, pad) }
-                  root.addView(TextView(this).apply { text = "PerfStrap"; textSize = 28f; setTypeface(null, Typeface.BOLD) })
-                  status = TextView(this).apply { textSize = 14f; setPadding(0, pad / 2, 0, pad) }
+
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(pad, pad, pad, pad)
+                  }
+
+                  val info = TextView(this).apply {
+                      text = "Solo entran las llamadas cuyo número empiece con estas ladas (separadas por comas):"
+                      textSize = 16f
+                  }
+
+                  val input = EditText(this).apply {
+                      inputType = InputType.TYPE_CLASS_TEXT
+                      setText(prefs.getString("allowed", "653,686"))
+                  }
+
+                  val save = Button(this).apply {
+                      text = "Guardar ladas"
+                      setOnClickListener {
+                          prefs.edit().putString("allowed", input.text.toString()).apply()
+                          Toast.makeText(this@MainActivity, "Guardado", Toast.LENGTH_SHORT).show()
+                      }
+                  }
+
+                  val activate = Button(this).apply {
+                      text = "Activar filtro"
+                      setOnClickListener {
+                          val rm = getSystemService(RoleManager::class.java)
+                          if (!rm.isRoleHeld(RoleManager.ROLE_CALL_SCREENING)) {
+                              startActivityForResult(
+                                  rm.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING), 1
+                              )
+                          }
+                      }
+                  }
+
+                  status = TextView(this).apply {
+                      textSize = 18f
+                      setPadding(0, pad, 0, 0)
+                  }
+
+                  root.addView(info)
+                  root.addView(input)
+                  root.addView(save)
+                  root.addView(activate)
                   root.addView(status)
-
-                  Presets.all.forEach { p ->
-                      root.addView(TextView(this).apply { text = p.desc; textSize = 13f; setPadding(0, pad / 2, 0, 0) })
-                      root.addView(Button(this).apply { text = p.name; setOnClickListener { apply(p) } })
-                  }
-                  root.addView(Button(this).apply { text = "Restaurar valores por defecto"; setOnClickListener { restore() } })
-                  root.addView(Button(this).apply {
-                      text = "Abrir Roblox"; gravity = Gravity.CENTER
-                      setOnClickListener { launch() }
-                  })
-                  setContentView(ScrollView(this).apply { addView(root) })
-                  refresh()
+                  setContentView(root)
               }
 
-              private fun refresh() {
-                  val pkg = installedPkg()
-                  status.text = if (pkg == null) "Roblox no está instalado." else "Roblox detectado: $pkg"
+              override fun onResume() {
+                  super.onResume()
+                  val rm = getSystemService(RoleManager::class.java)
+                  status.text = if (rm.isRoleHeld(RoleManager.ROLE_CALL_SCREENING))
+                      "Filtro ACTIVO" else "Filtro inactivo: toca \"Activar filtro\""
               }
-
-              private fun apply(p: Preset) {
-                  val pkg = installedPkg() ?: return toast("Roblox no está instalado.")
-                  try {
-                      val f = settingsFile(pkg)
-                      f.parentFile?.mkdirs()
-                      f.writeText(JSONObject(p.flags).toString(2))
-                      toast("Preset \"${p.name}\" aplicado. Reinicia Roblox.")
-                  } catch (e: Exception) {
-                      toast("No se pudo escribir (¿Android 11+ bloquea Android/data?): ${e.message}")
-                  }
-              }
-
-              private fun restore() {
-                  val pkg = installedPkg() ?: return toast("Roblox no está instalado.")
-                  val f = settingsFile(pkg)
-                  toast(if (!f.exists() || f.delete()) "Valores por defecto restaurados." else "No se pudo borrar el archivo.")
-              }
-
-              private fun launch() {
-                  val pkg = installedPkg() ?: return toast("Roblox no está instalado.")
-                  packageManager.getLaunchIntentForPackage(pkg)?.let { startActivity(it) }
-              }
-
-              private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
           }
-          EOF_FILE
+          EOF
+
       - name: Compilar
-        run: gradle assembleDebug --no-daemon
-      - uses: actions/upload-artifact@v4
-        with:
-          name: PerfStrap-apk
-          path: app/build/outputs/apk/debug/*.apk
-          
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Publicar APK para descargar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v${{ github.run_number }}" app/build/outputs/apk/debug/app-debug.apk \
+            --repo "${{ github.repository }}" \
+            --title "Filtro de llamadas v${{ github.run_number }}" \
+            --notes "APK listo para instalar"
