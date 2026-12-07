@@ -69,8 +69,8 @@ jobs:
                   applicationId = "com.filtro.llamadas"
                   minSdk = 29
                   targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0"
+                  versionCode = 2
+                  versionName = "2.0"
               }
 
               compileOptions {
@@ -86,6 +86,9 @@ jobs:
           cat > app/src/main/AndroidManifest.xml << 'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.READ_CONTACTS" />
+
               <application
                   android:label="Filtro de llamadas"
                   android:theme="@android:style/Theme.Material.Light.DarkActionBar">
@@ -114,25 +117,35 @@ jobs:
           cat > app/src/main/java/com/filtro/llamadas/Screener.kt << 'EOF'
           package com.filtro.llamadas
 
+          import android.Manifest
+          import android.content.pm.PackageManager
+          import android.net.Uri
+          import android.provider.ContactsContract
           import android.telecom.Call
           import android.telecom.CallScreeningService
 
           class Screener : CallScreeningService() {
 
               override fun onScreenCall(details: Call.Details) {
-                  if (details.callDirection != Call.Details.DIRECTION_INCOMING) {
-                      respondToCall(details, CallResponse.Builder().build())
-                      return
-                  }
+                  respondToCall(details, decide(details))
+              }
+
+              private fun decide(details: Call.Details): CallResponse {
+                  val allow = CallResponse.Builder().build()
+                  val block = CallResponse.Builder()
+                      .setDisallowCall(true)
+                      .setRejectCall(true)
+                      .setSkipNotification(true)
+                      .build()
+
+                  if (details.callDirection != Call.Details.DIRECTION_INCOMING) return allow
 
                   val prefs = getSharedPreferences("p", MODE_PRIVATE)
-                  val allowed = (prefs.getString("allowed", "653,686") ?: "653,686")
-                      .split(",")
-                      .map { it.filter { c -> c.isDigit() } }
-                      .filter { it.isNotEmpty() }
 
-                  val raw = details.handle?.schemeSpecificPart ?: ""
+                  // Numero oculto: no se puede verificar nada
+                  val raw = details.handle?.schemeSpecificPart ?: return block
                   var digits = raw.filter { it.isDigit() }
+                  if (digits.isEmpty()) return block
 
                   // Quita +52 y el "1" antiguo de celulares
                   if (digits.startsWith("52") && digits.length >= 12) {
@@ -142,18 +155,58 @@ jobs:
                       digits = digits.substring(1)
                   }
 
-                  val pasa = digits.isNotEmpty() && allowed.any { digits.startsWith(it) }
+                  // Regla 1: contactos guardados
+                  if (prefs.getBoolean("contacts", true) && isContact(raw)) return allow
 
-                  val response = if (pasa) {
-                      CallResponse.Builder().build()
-                  } else {
-                      CallResponse.Builder()
-                          .setDisallowCall(true)
-                          .setRejectCall(true)
-                          .setSkipNotification(true)
-                          .build()
+                  // Regla 2: ladas permitidas
+                  val ladas = (prefs.getString("allowed", "") ?: "")
+                      .split(",")
+                      .map { it.filter { c -> c.isDigit() } }
+                      .filter { it.isNotEmpty() }
+                  if (ladas.any { digits.startsWith(it) }) return allow
+
+                  // Regla 3: mismo numero llama 2 veces seguidas
+                  if (prefs.getBoolean("repeat", true)) {
+                      val windowMs = prefs.getInt("minutes", 5) * 60_000L
+                      val now = System.currentTimeMillis()
+                      val key = "last_" + digits.takeLast(10)
+                      val last = prefs.getLong(key, 0L)
+                      val editor = prefs.edit()
+
+                      // Limpia registros viejos (mas de 1 hora)
+                      for ((k, v) in prefs.all) {
+                          if (k.startsWith("last_") && v is Long && now - v > 3_600_000L) {
+                              editor.remove(k)
+                          }
+                      }
+
+                      if (now - last <= windowMs) {
+                          editor.remove(key).apply()
+                          return allow
+                      }
+                      editor.putLong(key, now).apply()
                   }
-                  respondToCall(details, response)
+
+                  return block
+              }
+
+              private fun isContact(number: String): Boolean {
+                  if (checkSelfPermission(Manifest.permission.READ_CONTACTS)
+                      != PackageManager.PERMISSION_GRANTED
+                  ) return false
+                  return try {
+                      val uri = Uri.withAppendedPath(
+                          ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                          Uri.encode(number)
+                      )
+                      contentResolver.query(
+                          uri,
+                          arrayOf(ContactsContract.PhoneLookup._ID),
+                          null, null, null
+                      )?.use { it.count > 0 } ?: false
+                  } catch (e: Exception) {
+                      false
+                  }
               }
           }
           EOF
@@ -161,11 +214,14 @@ jobs:
           cat > app/src/main/java/com/filtro/llamadas/MainActivity.kt << 'EOF'
           package com.filtro.llamadas
 
+          import android.Manifest
           import android.app.Activity
           import android.app.role.RoleManager
+          import android.content.pm.PackageManager
           import android.os.Bundle
           import android.text.InputType
           import android.widget.Button
+          import android.widget.CheckBox
           import android.widget.EditText
           import android.widget.LinearLayout
           import android.widget.TextView
@@ -185,20 +241,46 @@ jobs:
                       setPadding(pad, pad, pad, pad)
                   }
 
-                  val info = TextView(this).apply {
-                      text = "Solo entran las llamadas cuyo número empiece con estas ladas (separadas por comas):"
-                      textSize = 16f
+                  val cbContacts = CheckBox(this).apply {
+                      text = "Dejar pasar a mis contactos guardados"
+                      isChecked = prefs.getBoolean("contacts", true)
                   }
 
-                  val input = EditText(this).apply {
+                  val cbRepeat = CheckBox(this).apply {
+                      text = "Dejar pasar si un desconocido llama 2 veces seguidas"
+                      isChecked = prefs.getBoolean("repeat", true)
+                  }
+
+                  val minutesLabel = TextView(this).apply {
+                      text = "Minutos para contar la segunda llamada (1 a 60):"
+                  }
+                  val minutes = EditText(this).apply {
+                      inputType = InputType.TYPE_CLASS_NUMBER
+                      setText(prefs.getInt("minutes", 5).toString())
+                  }
+
+                  val ladasLabel = TextView(this).apply {
+                      text = "Ladas que siempre pueden llamar (separadas por comas, puede ir vacío). Ejemplo: 653,686"
+                  }
+                  val ladas = EditText(this).apply {
                       inputType = InputType.TYPE_CLASS_TEXT
-                      setText(prefs.getString("allowed", "653,686"))
+                      setText(prefs.getString("allowed", ""))
                   }
 
                   val save = Button(this).apply {
-                      text = "Guardar ladas"
+                      text = "Guardar"
                       setOnClickListener {
-                          prefs.edit().putString("allowed", input.text.toString()).apply()
+                          val mins = minutes.text.toString().toIntOrNull()?.coerceIn(1, 60) ?: 5
+                          minutes.setText(mins.toString())
+                          prefs.edit()
+                              .putBoolean("contacts", cbContacts.isChecked)
+                              .putBoolean("repeat", cbRepeat.isChecked)
+                              .putInt("minutes", mins)
+                              .putString("allowed", ladas.text.toString())
+                              .apply()
+                          if (cbContacts.isChecked && !tienePermisoContactos()) {
+                              requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 2)
+                          }
                           Toast.makeText(this@MainActivity, "Guardado", Toast.LENGTH_SHORT).show()
                       }
                   }
@@ -216,23 +298,36 @@ jobs:
                   }
 
                   status = TextView(this).apply {
-                      textSize = 18f
+                      textSize = 16f
                       setPadding(0, pad, 0, 0)
                   }
 
-                  root.addView(info)
-                  root.addView(input)
+                  root.addView(cbContacts)
+                  root.addView(cbRepeat)
+                  root.addView(minutesLabel)
+                  root.addView(minutes)
+                  root.addView(ladasLabel)
+                  root.addView(ladas)
                   root.addView(save)
                   root.addView(activate)
                   root.addView(status)
                   setContentView(root)
               }
 
+              private fun tienePermisoContactos(): Boolean =
+                  checkSelfPermission(Manifest.permission.READ_CONTACTS) ==
+                      PackageManager.PERMISSION_GRANTED
+
               override fun onResume() {
                   super.onResume()
                   val rm = getSystemService(RoleManager::class.java)
-                  status.text = if (rm.isRoleHeld(RoleManager.ROLE_CALL_SCREENING))
+                  val filtro = if (rm.isRoleHeld(RoleManager.ROLE_CALL_SCREENING))
                       "Filtro ACTIVO" else "Filtro inactivo: toca \"Activar filtro\""
+                  val contactos = if (tienePermisoContactos())
+                      "Permiso de contactos: concedido"
+                  else
+                      "Permiso de contactos: falta (toca Guardar para pedirlo)"
+                  status.text = filtro + "\n" + contactos
               }
           }
           EOF
